@@ -1,0 +1,538 @@
+{
+ "title": "How a whiteboard page gets built",
+ "thesis": "Claude writes the content as data, a script checks it, and a fixed template sets the layout.",
+ "sourcesLabel": "Code this map was drawn from",
+ "statusLabels": {
+  "agreed": "Confirmed in code",
+  "proposed": "Inferred",
+  "open": "Unclear",
+  "gap": "Not checked"
+ },
+ "sources": {
+  "types": {
+   "who": "scripts/build.py",
+   "text": "`check_types` runs first in `validate`. If it finds errors, `validate` returns them and runs no other check."
+  },
+  "content": {
+   "who": "scripts/build.py",
+   "text": "`validate` checks fields, IDs, box positions, arrow paths, label sizes and what-if targets, and collects every problem."
+  },
+  "main": {
+   "who": "scripts/build.py",
+   "text": "`main` prints the problems and exits with status 1, or escapes `<` in the JSON and puts the model into the template."
+  },
+  "geo": {
+   "who": "scripts/build.py and assets/template.html",
+   "text": "The grid sizes are constants in both files. A comment in `build.py` says that they must match."
+  },
+  "render": {
+   "who": "assets/template.html",
+   "text": "`render` redraws the track, map, legend, step card and panel from the `st` object after each move or selection. A switch in a step card calls only `renderStage`."
+  },
+  "fonts": {
+   "who": "assets/template.html",
+   "text": "The page loads its fonts from Google Fonts and names system fonts as fallbacks."
+  }
+ },
+ "items": {
+  "model": {
+   "label": "Model",
+   "tag": "JSON file",
+   "what": "The content of the page: parts, maps, walkthroughs and sources.",
+   "why": "Claude edits a short data file in each round and leaves the layout code alone.",
+   "src": [
+    "content"
+   ]
+  },
+  "build": {
+   "label": "Build script",
+   "tag": "build.py",
+   "what": "Checks the model and writes the page.",
+   "why": "It finds broken maps before anyone sees them.",
+   "contains": [
+    "types",
+    "content",
+    "inject"
+   ],
+   "src": [
+    "types",
+    "content",
+    "main"
+   ]
+  },
+  "template": {
+   "label": "Template",
+   "tag": "template.html",
+   "what": "The fixed design of every page: layout, colors, drawing and clicks.",
+   "why": "Every page works the same way, so readers learn it once.",
+   "src": [
+    "render"
+   ]
+  },
+  "page": {
+   "label": "Page",
+   "tag": "one HTML file",
+   "what": "The finished whiteboard. It contains the model and the code that draws it.",
+   "why": "One file is easy to open, send or publish.",
+   "opens": "inpage",
+   "contains": [
+    "position",
+    "redraw",
+    "map",
+    "panel"
+   ],
+   "status": {
+    "gap": "The page was rendered in Chrome only. Safari and Firefox were not tried."
+   },
+   "src": [
+    "render"
+   ]
+  },
+  "types": {
+   "label": "Type check",
+   "what": "Checks that each value has the right type, such as a list or a whole number.",
+   "why": "The later checks can rely on the shape of the data.",
+   "status": {
+    "agreed": "A wrong type stops the build here, and no other check runs."
+   },
+   "details": [
+    "`check_types`, `check_value` and the `SHAPES` table"
+   ],
+   "src": [
+    "types"
+   ]
+  },
+  "content": {
+   "label": "Content and layout check",
+   "what": "Checks names, links between parts, and whether the map can be drawn without collisions.",
+   "why": "A map with hidden labels or covered arrows misleads the reader.",
+   "status": {
+    "agreed": "The check uses its own copy of the template's grid sizes.",
+    "proposed": "If someone changes a size in one file only, the check would pass maps that draw badly."
+   },
+   "details": [
+    "`validate`, `segments`, `label_rect` and `back_curve`",
+    "It collects every problem, so one run shows them all."
+   ],
+   "src": [
+    "content",
+    "geo"
+   ]
+  },
+  "inject": {
+   "label": "Fill template",
+   "what": "Puts the model into the template and saves the page.",
+   "why": "The page works as a single file, without a server.",
+   "details": [
+    "Every `<` is escaped, so a code snippet cannot end the script early."
+   ],
+   "src": [
+    "main"
+   ]
+  },
+  "report": {
+   "label": "Problem list",
+   "what": "The list of everything wrong with the model. The script writes no page.",
+   "why": "Claude fixes the model and runs the script again.",
+   "src": [
+    "main"
+   ]
+  },
+  "reader": {
+   "label": "Reader",
+   "what": "The person who clicks through the page."
+  },
+  "position": {
+   "label": "Position",
+   "what": "Where the reader is: the station, the step, and the selected part.",
+   "why": "One record of the position keeps the map, panel and step card consistent.",
+   "details": [
+    "The `st` object. It also holds the way back after opening a box."
+   ],
+   "src": [
+    "render"
+   ]
+  },
+  "redraw": {
+   "label": "Redraw",
+   "what": "Draws the whole page again from the position.",
+   "why": "The map, panel and step card always show the same position.",
+   "details": [
+    "`render` and `renderInner`",
+    "A switch in a step card redraws only that card."
+   ],
+   "src": [
+    "render"
+   ]
+  },
+  "map": {
+   "label": "Map",
+   "what": "The boxes, arrows and shaded groups.",
+   "why": "It shows all the parts while the reader looks at the details of one.",
+   "status": {
+    "open": "Label sizes are estimated for the web fonts. Without them, a label could be wider than the check assumed."
+   },
+   "src": [
+    "fonts"
+   ]
+  },
+  "panel": {
+   "label": "Panel and step card",
+   "what": "The explanation of the selected part or the current step.",
+   "why": "Details appear only when the reader asks for them."
+  },
+  "m1": {
+   "label": "The script reads the model",
+   "what": "The script loads the JSON file."
+  },
+  "m2": {
+   "label": "The script fills the template",
+   "what": "The template has one place for the title, one for a search description, and one for the model."
+  },
+  "m3": {
+   "label": "The script writes the page",
+   "what": "This happens only when the model has no problems."
+  },
+  "i1": {
+   "label": "The model goes to the type check",
+   "what": "This is the first check."
+  },
+  "i2": {
+   "label": "The model has the right types",
+   "what": "The next check runs only in this case."
+  },
+  "i3": {
+   "label": "The model passed",
+   "what": "Warnings do not stop it."
+  },
+  "i4": {
+   "label": "The checks found problems",
+   "what": "Both checks end here when they find a problem. The type check has no arrow of its own on this map."
+  },
+  "p1": {
+   "label": "The reader clicks",
+   "what": "A click or an arrow key changes the position."
+  },
+  "p2": {
+   "label": "A change starts a redraw",
+   "what": "Moving or selecting updates the position, then calls the redraw."
+  },
+  "p3": {
+   "label": "The redraw draws the map",
+   "what": "It highlights the parts of the current step."
+  },
+  "p4": {
+   "label": "The redraw fills the panel",
+   "what": "It shows the selected part, or the notes for the whole map."
+  }
+ },
+ "views": [
+  {
+   "id": "big",
+   "track": "The big picture",
+   "name": "From data to page",
+   "intro": "Content and design are separate. Claude changes the model, and the template stays the same.",
+   "caption": "Four parts. Open the build script or the page to see inside.",
+   "nodes": [
+    {
+     "id": "model",
+     "col": 0,
+     "row": 0
+    },
+    {
+     "id": "build",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "page",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "template",
+     "col": 1,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "id": "m1",
+     "from": "model",
+     "to": "build",
+     "label": [
+      "read by"
+     ]
+    },
+    {
+     "id": "m3",
+     "from": "build",
+     "to": "page",
+     "label": [
+      "writes"
+     ]
+    },
+    {
+     "id": "m2",
+     "from": "template",
+     "to": "build",
+     "label": [
+      "filled by"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "inbuild",
+   "track": "Inside the parts",
+   "name": "Inside the build script",
+   "intro": "Two checks run in order. The page is written only when both pass.",
+   "caption": "The shaded area is the build script from the big picture.",
+   "nodes": [
+    {
+     "id": "model",
+     "col": 0,
+     "row": 0
+    },
+    {
+     "id": "types",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "content",
+     "col": 2,
+     "row": 0,
+     "span": 2
+    },
+    {
+     "id": "inject",
+     "col": 4,
+     "row": 0
+    },
+    {
+     "id": "report",
+     "col": 2,
+     "row": 1,
+     "span": 2
+    }
+   ],
+   "edges": [
+    {
+     "id": "i1",
+     "from": "model",
+     "to": "types",
+     "label": []
+    },
+    {
+     "id": "i2",
+     "from": "types",
+     "to": "content",
+     "label": [
+      "right",
+      "types"
+     ]
+    },
+    {
+     "id": "i3",
+     "from": "content",
+     "to": "inject",
+     "label": [
+      "no",
+      "problems"
+     ]
+    },
+    {
+     "id": "i4",
+     "from": "content",
+     "to": "report",
+     "label": [
+      "problems found"
+     ]
+    }
+   ],
+   "groups": [
+    {
+     "id": "build",
+     "members": [
+      "types",
+      "content",
+      "inject"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "inpage",
+   "track": "Inside the parts",
+   "name": "Inside the page",
+   "intro": "When the reader moves or selects a part, the page changes the position, then draws everything again.",
+   "caption": "What happens in the browser when the reader clicks.",
+   "nodes": [
+    {
+     "id": "reader",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "position",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "redraw",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "map",
+     "col": 3,
+     "row": 0
+    },
+    {
+     "id": "panel",
+     "col": 2,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "id": "p1",
+     "from": "reader",
+     "to": "position",
+     "label": [
+      "clicks"
+     ]
+    },
+    {
+     "id": "p2",
+     "from": "position",
+     "to": "redraw",
+     "label": [
+      "starts"
+     ]
+    },
+    {
+     "id": "p3",
+     "from": "redraw",
+     "to": "map",
+     "label": [
+      "draws"
+     ]
+    },
+    {
+     "id": "p4",
+     "from": "redraw",
+     "to": "panel",
+     "label": [
+      "fills"
+     ]
+    }
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "toolong",
+   "name": "A label is too long",
+   "view": "inbuild",
+   "intro": "What happens when Claude writes a label that is too long for the map.",
+   "example": true,
+   "steps": [
+    {
+     "title": "The model has a very long arrow label",
+     "focus": [
+      "model",
+      "i1",
+      "types"
+     ],
+     "text": "A label must be text, and this one is, so the type check passes.",
+     "show": [
+      {
+       "type": "code",
+       "caption": "Part of the model",
+       "example": true,
+       "text": "{ \"id\": \"e1\", \"from\": \"a\", \"to\": \"b\",\n  \"label\": \"sends the full order with every line item and address\" }"
+      }
+     ]
+    },
+    {
+     "title": "The layout check measures it",
+     "focus": [
+      "i2",
+      "content"
+     ],
+     "text": "The script estimates the width of the label and compares it with the boxes around it.",
+     "show": [
+      {
+       "type": "compare",
+       "caption": "Width",
+       "example": true,
+       "sides": [
+        {
+         "title": "Label",
+         "text": "53 characters × 7 px = 371 px",
+         "tone": "bad"
+        },
+        {
+         "title": "Gap between the boxes",
+         "text": "90 px between neighboring columns",
+         "tone": "neutral"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "title": "No page is written",
+     "focus": [
+      "content",
+      "i4",
+      "report"
+     ],
+     "text": "The script lists the problem and stops. Claude shortens the label and runs it again.",
+     "show": [
+      {
+       "type": "code",
+       "caption": "Output",
+       "example": true,
+       "text": "view 'v': label of edge 'e1' would cover node 'a'; shorten it or split it into lines"
+      }
+     ],
+     "whatif": [
+      {
+       "label": "The label was short?",
+       "to": "clean"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "clean",
+   "name": "Everything passes",
+   "view": "inbuild",
+   "intro": "The normal case.",
+   "steps": [
+    {
+     "title": "Both checks pass",
+     "focus": [
+      "types",
+      "i2",
+      "content"
+     ],
+     "text": "The script may still print warnings, for example when a map has more than seven boxes."
+    },
+    {
+     "title": "The page is written",
+     "focus": [
+      "i3",
+      "inject"
+     ],
+     "text": "The script puts the model into the template and saves one HTML file."
+    }
+   ]
+  }
+ ]
+}

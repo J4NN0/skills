@@ -9,6 +9,7 @@ Personal collection of agent skills.
 | `pr-description` | Write concise PR descriptions from the repo diff and context |
 | `systematic-debugging` | Investigates failures with reproducible evidence before applying a verified fix[^3] |
 | `to-ticket` | Draft a standalone ticket from the current conversation |
+| `whiteboard` | Sketch a design, a choice or existing code as a few boxes, then open the details one box at a time |
 
 ## Installation
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Whiteboard"
+  short_description: "Whiteboard sessions for designs, options and existing code"
+  default_prompt: "Use $whiteboard to sketch this as a whiteboard, then go deeper one box at a time."

@@ -1,6 +1,6 @@
 {
   "name": "j4nn0",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "J4NN0's skills for engineering",
   "author": {
     "name": "J4NN0",
@@ -19,6 +19,7 @@
     "./skills/engineering/find-docs",
     "./skills/engineering/pr-description",
     "./skills/engineering/systematic-debugging",
+    "./skills/engineering/whiteboard",
     "./skills/productivity/to-ticket",
     "./skills/productivity/grill-me"
   ]

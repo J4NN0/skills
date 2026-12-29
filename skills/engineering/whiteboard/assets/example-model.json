@@ -1,0 +1,1353 @@
+{
+ "title": "PayCo webhook redesign",
+ "illustrative": "Illustrative sample: PayCo, the numbers and the discussion are invented",
+ "problem": "Orders ship twice when PayCo retries a slow webhook, and events are lost when we're down.",
+ "thesis": "Reply to PayCo right away, store each event once, process it later, and regularly ask PayCo which events we missed.",
+ "sourcesLabel": "Read the sample brainstorm this was drawn from (15 turns)",
+ "start": "today",
+ "sources": {
+  "T1": {
+   "who": "Dev",
+   "text": "We keep double-shipping orders. PayCo sends payment.succeeded webhooks straight to our order service, and the handler marks the order paid and triggers fulfillment in the same request."
+  },
+  "T2": {
+   "who": "AI",
+   "text": "From the logs: at peak the handler takes 8–15s because of the fulfillment call. PayCo times out after 10s and retries, and the retry runs the handler again, so the order ships twice. During deploys requests fail too, and once PayCo's 3-day retry window ends those events are gone."
+  },
+  "T3": {
+   "who": "Dev",
+   "text": "So the handler needs to be fast, and we must not do things twice."
+  },
+  "T4": {
+   "who": "AI",
+   "text": "Proposal: separate receiving from processing. A small webhook receiver verifies the signature, stores the raw event and returns 200. A worker does the processing later."
+  },
+  "T5": {
+   "who": "Dev",
+   "text": "How do we stop duplicates?"
+  },
+  "T6": {
+   "who": "AI",
+   "text": "Every PayCo event has a unique evt_ ID. Store events in an inbox table with a unique constraint on that ID, so a duplicate insert is ignored. The receiver still returns 200 so PayCo stops retrying."
+  },
+  "T7": {
+   "who": "Dev",
+   "text": "Agreed. What does the signature check look like?"
+  },
+  "T8": {
+   "who": "AI",
+   "text": "HMAC-SHA256 over the raw body, using the PayCo-Signature header. Reject timestamps older than 5 minutes to block replays."
+  },
+  "T9": {
+   "who": "Dev",
+   "text": "And the worker?"
+  },
+  "T10": {
+   "who": "AI",
+   "text": "It polls the inbox for pending events with FOR UPDATE SKIP LOCKED, so several workers never take the same row, and calls the order service to apply the change. The order service must treat 'mark paid' on an already-paid order as a no-op. Failed events retry with exponential backoff, up to 8 attempts, then go to 'needs attention' and on-call is alerted."
+  },
+  "T11": {
+   "who": "Dev",
+   "text": "What if a webhook never arrives? PayCo disabled our endpoint once after too many failures."
+  },
+  "T12": {
+   "who": "AI",
+   "text": "Add a reconciler: periodically list the last 24h of payments from PayCo's API and insert any missing event into the inbox under its original event ID, so the inbox deduplicates it."
+  },
+  "T13": {
+   "who": "Dev",
+   "text": "Hourly or nightly? Not sure, let's decide later. Also, can a refund arrive before the payment.succeeded event?"
+  },
+  "T14": {
+   "who": "AI",
+   "text": "PayCo's docs don't say whether ordering is guaranteed, so I don't know. One option is that the processor postpones events that arrive too early for the order's current state. Not decided."
+  },
+  "T15": {
+   "who": "Dev",
+   "text": "How long do we keep inbox rows? Let's leave that open too."
+  }
+ },
+ "items": {
+  "provider": {
+   "label": "Payment provider",
+   "tag": "external",
+   "kind": "External",
+   "what": "PayCo, the payment provider. It sends us a webhook, which is an HTTP request that reports an event, for each payment. It also has an API that lists payments.",
+   "why": "PayCo has the official record of each payment. We don't control it: it can send an event twice, or stop sending events.",
+   "src": [
+    "T1",
+    "T2",
+    "T11"
+   ]
+  },
+  "orderToday": {
+   "label": "Order service",
+   "tag": "today",
+   "kind": "Today",
+   "what": "Today the order service receives PayCo's webhook itself. In the same request it marks the order paid and starts the shipment.",
+   "why": "This is the design the brainstorm wants to replace.",
+   "src": [
+    "T1"
+   ]
+  },
+  "p1": {
+   "label": "Slow reply → shipped twice",
+   "kind": "Problem",
+   "what": "At peak the request takes 8–15s. PayCo gives up at 10s and retries, and the retry ships the order again.",
+   "why": "PayCo waits while the order service does the slow work, and the order service does not check for repeated events.",
+   "src": [
+    "T2"
+   ]
+  },
+  "p2": {
+   "label": "Down → event lost",
+   "kind": "Problem",
+   "what": "During deploys the request fails. After PayCo's 3-day retry window ends, the event is gone.",
+   "why": "Only PayCo has a copy of the event, and we never check for missing events.",
+   "src": [
+    "T2"
+   ]
+  },
+  "t1": {
+   "label": "Webhook, waits for the full result",
+   "kind": "Interaction (today)",
+   "what": "PayCo sends the event and waits up to 10s while the order service does all the work.",
+   "src": [
+    "T1",
+    "T2"
+   ]
+  },
+  "zReceive": {
+   "label": "Receive and store",
+   "kind": "Responsibility · name added while drawing",
+   "what": "Accept the event, check that PayCo sent it, store it once, and tell PayCo that we have it.",
+   "why": "PayCo stops retrying when we reply in time. Storing one copy per event ID prevents a second shipment.",
+   "addresses": "Orders shipping twice (T2–T6).",
+   "contains": [
+    "receiver",
+    "inbox"
+   ],
+   "src": [
+    "T4",
+    "T6"
+   ]
+  },
+  "zProcess": {
+   "label": "Process with retries",
+   "kind": "Responsibility · name added while drawing",
+   "what": "Apply each stored event to its order. Try again after a failure, and set aside events that keep failing.",
+   "why": "PayCo gets its reply before the slow work starts.",
+   "addresses": "Slow work inside PayCo's request (T2, T4).",
+   "contains": [
+    "processor",
+    "attention"
+   ],
+   "src": [
+    "T4",
+    "T10"
+   ]
+  },
+  "zCatch": {
+   "label": "Find missed events",
+   "kind": "Responsibility · name added while drawing",
+   "what": "Regularly compare our events with PayCo's list to find the ones that never arrived.",
+   "why": "PayCo may fail to send a webhook, so we also have to ask.",
+   "addresses": "Events that never arrive (T11).",
+   "status": {
+    "gap": "The discussion doesn't say how we recover events that are lost during deploys. The reconciler may do it, but nobody said so."
+   },
+   "contains": [
+    "reconciler"
+   ],
+   "src": [
+    "T11",
+    "T12"
+   ]
+  },
+  "z1": {
+   "label": "Sends events",
+   "kind": "Interaction",
+   "what": "PayCo delivers payment events, sometimes more than once.",
+   "src": [
+    "T2"
+   ]
+  },
+  "z2": {
+   "label": "Stored events",
+   "kind": "Interaction",
+   "what": "An event is processed only after it is stored.",
+   "src": [
+    "T4"
+   ]
+  },
+  "z4": {
+   "label": "Asks what was paid",
+   "kind": "Interaction",
+   "what": "Compare with PayCo's own list of payments.",
+   "src": [
+    "T12"
+   ]
+  },
+  "z5": {
+   "label": "Adds missing events",
+   "kind": "Interaction",
+   "what": "Missing events are stored and processed like all other events.",
+   "src": [
+    "T12"
+   ]
+  },
+  "receiver": {
+   "label": "Webhook receiver",
+   "tag": "new",
+   "kind": "Component · new",
+   "what": "A small service that accepts PayCo's webhooks, checks that PayCo sent them, stores them and replies right away.",
+   "why": "Today the reply waits for all the work. PayCo stops waiting and retries, and the retry ships the order again.",
+   "status": {
+    "proposed": "Receive and store first, process later (T4). The signature check details (T8) were also proposed, not confirmed.",
+    "gap": "Raised while drawing this, not in the discussion: whether PayCo puts a new timestamp on each retry. If it doesn't, the 5-minute check could reject real retries."
+   },
+   "details": [
+    "Verifies HMAC-SHA256 over the raw body, using the `PayCo-Signature` header",
+    "Rejects timestamps older than 5 minutes, so nobody can resend an old event",
+    "Replies 200 even for a duplicate, so PayCo stops retrying"
+   ],
+   "src": [
+    "T2",
+    "T4",
+    "T6",
+    "T8"
+   ]
+  },
+  "inbox": {
+   "label": "Event inbox",
+   "tag": "new",
+   "kind": "Component · new",
+   "what": "A database table with one row for each event we received. Each row has PayCo's event ID and shows whether the event is processed.",
+   "why": "PayCo can send the same event more than once. The table accepts each event ID only once, and the processor can retry stored events later.",
+   "status": {
+    "agreed": "Use PayCo's event ID to ignore repeated events.",
+    "open": "How long to keep inbox rows.",
+    "gap": "Which states an inbox row can have. The discussion only mentions 'pending' and 'needs attention'. The 'processing' and 'done' states in the walkthroughs are examples."
+   },
+   "details": [
+    "Unique constraint on the `evt_` ID; a duplicate insert is ignored",
+    "Stores the raw event body"
+   ],
+   "src": [
+    "T6",
+    "T7",
+    "T15"
+   ]
+  },
+  "processor": {
+   "label": "Event processor",
+   "tag": "new",
+   "kind": "Component · new",
+   "what": "A background worker that takes pending events from the inbox and applies them to orders.",
+   "why": "PayCo no longer waits for the slow work, and each event can be retried separately.",
+   "status": {
+    "open": "What happens if a refund arrives before its payment event. Nobody knows whether PayCo sends events in order. Processing early events later was suggested, not decided.",
+    "proposed": "A worker regularly checks the inbox for new events. It tries a failed event up to 8 times, waits longer each time, then marks it 'needs attention' (T10)."
+   },
+   "details": [
+    "Takes rows with `FOR UPDATE SKIP LOCKED`, so two workers never take the same event",
+    "Exponential backoff: waits longer before each retry, up to 8 attempts"
+   ],
+   "src": [
+    "T10",
+    "T13",
+    "T14"
+   ]
+  },
+  "order": {
+   "label": "Order service",
+   "tag": "existing",
+   "kind": "Component · existing",
+   "what": "The existing service that stores and changes orders. The processor asks it to change an order's status, for example to paid.",
+   "why": "It is the only service that changes orders. It must ignore a repeated 'mark paid', as a second protection against shipping twice.",
+   "status": {
+    "proposed": "An order that is already paid must stay unchanged when it is marked paid again.",
+    "gap": "What starts the shipment in the new design. Today the webhook handler starts it. It is also unknown whether the order service already ignores a repeated 'mark paid'."
+   },
+   "src": [
+    "T1",
+    "T10"
+   ]
+  },
+  "attention": {
+   "label": "Needs attention",
+   "tag": "form not decided",
+   "kind": "Component · form not decided",
+   "what": "Where an event goes when it keeps failing. The engineer on call gets an alert.",
+   "why": "Without this, a failing event would be retried forever or lost without anyone noticing. A person has to look at it.",
+   "status": {
+    "gap": "Whether this is a separate place or just a status on the inbox row. The discussion only says events 'go to needs attention'.",
+    "proposed": "After 8 failed attempts, set the event aside and alert the engineer on call (T10)."
+   },
+   "details": [
+    "Reached after 8 failed attempts",
+    "Sends an alert to the engineer on call"
+   ],
+   "src": [
+    "T10"
+   ]
+  },
+  "reconciler": {
+   "label": "Reconciler",
+   "tag": "new",
+   "kind": "Component · new",
+   "what": "A scheduled job that asks PayCo's API which payments happened recently and adds any event we never received to the inbox.",
+   "why": "PayCo can stop sending webhooks. It once turned ours off after too many failures. This job finds the events that never arrived.",
+   "status": {
+    "open": "Whether it runs hourly or nightly.",
+    "gap": "Whether PayCo's payments API returns the original event ID. Without it, the inbox can't detect repeated events.",
+    "proposed": "Add a reconciler that checks the last 24h (T12). The Dev asked about its schedule but didn't confirm the idea itself."
+   },
+   "details": [
+    "Looks back 24 hours",
+    "Inserts with the original event ID, so the inbox skips events it already has"
+   ],
+   "src": [
+    "T11",
+    "T12",
+    "T13"
+   ]
+  },
+  "e1": {
+   "label": "Sends event",
+   "kind": "Interaction",
+   "what": "PayCo sends each payment event to the receiver. The same event can arrive more than once.",
+   "why": "PayCo sends the event again when it doesn't get a 200 reply in time.",
+   "src": [
+    "T2",
+    "T6"
+   ]
+  },
+  "ack": {
+   "label": "Replies 200 fast",
+   "kind": "Interaction",
+   "what": "The receiver answers as soon as the event is stored, before any processing.",
+   "why": "PayCo stops retrying when it gets the reply in time.",
+   "src": [
+    "T4",
+    "T6"
+   ]
+  },
+  "e2": {
+   "label": "Stores once",
+   "kind": "Interaction",
+   "what": "The receiver stores the event under its PayCo event ID. The inbox ignores a repeat.",
+   "why": "This is where duplicates stop.",
+   "src": [
+    "T6"
+   ]
+  },
+  "e4": {
+   "label": "Pending events",
+   "kind": "Interaction",
+   "what": "The processor takes events that haven't been applied yet.",
+   "why": "PayCo doesn't have to wait for this work.",
+   "src": [
+    "T10"
+   ]
+  },
+  "e5": {
+   "label": "Applies status change",
+   "kind": "Interaction",
+   "what": "The processor asks the order service to change the order, for example to mark it paid.",
+   "why": "Only the order service changes orders.",
+   "src": [
+    "T10"
+   ]
+  },
+  "e6": {
+   "label": "Gives up after retries",
+   "kind": "Interaction",
+   "what": "The processor sets aside an event that keeps failing and alerts the engineer on call.",
+   "why": "The event is not retried forever, and it is not lost.",
+   "src": [
+    "T10"
+   ]
+  },
+  "e7": {
+   "label": "Lists recent payments",
+   "kind": "Interaction",
+   "what": "The reconciler queries PayCo's API for recent payments.",
+   "why": "PayCo's API lists every payment, including those whose webhook never reached us.",
+   "src": [
+    "T12"
+   ]
+  },
+  "e8": {
+   "label": "Adds missing events",
+   "kind": "Interaction",
+   "what": "The reconciler adds events that are in PayCo's list but not in the inbox, under their original IDs.",
+   "why": "The processor then handles them like all other events. The inbox ignores events it already has.",
+   "src": [
+    "T12"
+   ]
+  }
+ },
+ "views": [
+  {
+   "id": "today",
+   "track": "Where we are",
+   "name": "Today",
+   "intro": "The order service handles PayCo's webhook and does all the work inside the same request. That causes two problems.",
+   "caption": "Today: one request does everything. Click a red note for the problem it causes.",
+   "nodes": [
+    {
+     "id": "provider",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "orderToday",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "p1",
+     "col": 1,
+     "row": 1,
+     "kind": "problem"
+    },
+    {
+     "id": "p2",
+     "col": 2,
+     "row": 1,
+     "kind": "problem"
+    }
+   ],
+   "edges": [
+    {
+     "id": "t1",
+     "from": "provider",
+     "to": "orderToday",
+     "label": [
+      "sends webhook, waits up to 10s"
+     ]
+    },
+    {
+     "id": "l1",
+     "from": "p1",
+     "to": "t1",
+     "link": true
+    },
+    {
+     "id": "l2",
+     "from": "p2",
+     "to": "orderToday",
+     "link": true
+    }
+   ]
+  },
+  {
+   "id": "idea",
+   "track": "Where we're going",
+   "name": "The main idea",
+   "intro": "Three responsibilities replace the single webhook handler. Click one to see which problem it solves and which parts it contains.",
+   "caption": "The idea: receive events first, process them later, and regularly ask PayCo which events we missed.",
+   "nodes": [
+    {
+     "id": "provider",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "zReceive",
+     "col": 1,
+     "row": 0,
+     "span": 2,
+     "kind": "zone"
+    },
+    {
+     "id": "zProcess",
+     "col": 3,
+     "row": 0,
+     "kind": "zone"
+    },
+    {
+     "id": "order",
+     "col": 4,
+     "row": 0
+    },
+    {
+     "id": "zCatch",
+     "col": 1,
+     "row": 1,
+     "span": 2,
+     "kind": "zone"
+    }
+   ],
+   "edges": [
+    {
+     "id": "z1",
+     "from": "provider",
+     "to": "zReceive",
+     "label": [
+      "sends",
+      "events"
+     ]
+    },
+    {
+     "id": "ack",
+     "from": "zReceive",
+     "to": "provider",
+     "back": true,
+     "label": [
+      "replies 200 fast"
+     ]
+    },
+    {
+     "id": "z2",
+     "from": "zReceive",
+     "to": "zProcess",
+     "label": [
+      "stored",
+      "events"
+     ]
+    },
+    {
+     "id": "e5",
+     "from": "zProcess",
+     "to": "order",
+     "label": [
+      "applies",
+      "status"
+     ]
+    },
+    {
+     "id": "z4",
+     "from": "zCatch",
+     "to": "provider",
+     "label": [
+      "asks what was paid"
+     ]
+    },
+    {
+     "id": "z5",
+     "from": "zCatch",
+     "to": "zReceive",
+     "label": [
+      "adds missing events"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "design",
+   "track": "Where we're going",
+   "name": "The design",
+   "intro": "The components of each responsibility. Click a part to see its technical details.",
+   "caption": "The proposed design. Shaded areas are the responsibilities from the main idea.",
+   "nodes": [
+    {
+     "id": "provider",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "receiver",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "inbox",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "processor",
+     "col": 3,
+     "row": 0
+    },
+    {
+     "id": "order",
+     "col": 4,
+     "row": 0
+    },
+    {
+     "id": "reconciler",
+     "col": 1,
+     "row": 1
+    },
+    {
+     "id": "attention",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "groups": [
+    {
+     "id": "zReceive",
+     "members": [
+      "receiver",
+      "inbox"
+     ]
+    },
+    {
+     "id": "zProcess",
+     "members": [
+      "processor",
+      "attention"
+     ]
+    },
+    {
+     "id": "zCatch",
+     "members": [
+      "reconciler"
+     ]
+    }
+   ],
+   "edges": [
+    {
+     "id": "e1",
+     "from": "provider",
+     "to": "receiver",
+     "label": [
+      "sends",
+      "(repeats)"
+     ]
+    },
+    {
+     "id": "ack",
+     "from": "receiver",
+     "to": "provider",
+     "back": true,
+     "label": [
+      "replies 200 fast"
+     ]
+    },
+    {
+     "id": "e2",
+     "from": "receiver",
+     "to": "inbox",
+     "label": [
+      "stores",
+      "once"
+     ]
+    },
+    {
+     "id": "e4",
+     "from": "inbox",
+     "to": "processor",
+     "label": [
+      "pending",
+      "events"
+     ]
+    },
+    {
+     "id": "e5",
+     "from": "processor",
+     "to": "order",
+     "label": [
+      "applies",
+      "status"
+     ]
+    },
+    {
+     "id": "e6",
+     "from": "processor",
+     "to": "attention",
+     "label": [
+      "gives up",
+      "after retries"
+     ]
+    },
+    {
+     "id": "e7",
+     "from": "reconciler",
+     "to": "provider",
+     "label": [
+      "lists recent payments"
+     ]
+    },
+    {
+     "id": "e8",
+     "from": "reconciler",
+     "to": "inbox",
+     "label": [
+      "adds missing events"
+     ]
+    }
+   ]
+  }
+ ],
+ "scenarios": [
+  {
+   "id": "busy",
+   "track": "Where we are",
+   "name": "A busy hour, today",
+   "view": "today",
+   "intro": "How today's design ships an order twice, and how it loses events.",
+   "steps": [
+    {
+     "title": "PayCo sends payment.succeeded",
+     "focus": [
+      "provider",
+      "t1",
+      "orderToday"
+     ],
+     "text": "The webhook goes straight to the order service. PayCo waits for the reply.",
+     "show": [
+      {
+       "type": "code",
+       "caption": "The event",
+       "example": true,
+       "text": "{ \"id\": \"evt_1001\",\n  \"type\": \"payment.succeeded\",\n  \"order\": \"4411\" }"
+      }
+     ],
+     "hand": "evt_1001 · order 4411 · not paid yet"
+    },
+    {
+     "title": "Everything happens inside the request",
+     "focus": [
+      "orderToday"
+     ],
+     "text": "Before it replies, the order service marks the order paid and starts the shipment. At peak this takes 8–15 seconds.",
+     "show": [
+      {
+       "type": "state",
+       "caption": "Order 4411",
+       "example": true,
+       "items": [
+        {
+         "k": "Status",
+         "from": "unpaid",
+         "to": "paid"
+        },
+        {
+         "k": "Shipments",
+         "from": "0",
+         "to": "1"
+        }
+       ]
+      }
+     ],
+     "hand": "order 4411 · paid · 1 shipment · PayCo still waiting"
+    },
+    {
+     "title": "PayCo gives up at 10 seconds and retries",
+     "focus": [
+      "provider",
+      "t1",
+      "orderToday",
+      "p1",
+      "l1"
+     ],
+     "text": "PayCo got no reply, so it sends the same event again. The order service then does all the work a second time.",
+     "show": [
+      {
+       "type": "state",
+       "caption": "Order 4411",
+       "example": true,
+       "items": [
+        {
+         "k": "Status",
+         "to": "paid"
+        },
+        {
+         "k": "Shipments",
+         "from": "1",
+         "to": "2",
+         "tone": "bad"
+        }
+       ]
+      }
+     ],
+     "hand": "order 4411 · shipped twice"
+    },
+    {
+     "title": "During a deploy, requests fail",
+     "focus": [
+      "p2",
+      "l2",
+      "orderToday"
+     ],
+     "text": "Take a different event (evt_1002 in this example). PayCo keeps retrying it for 3 days. If none of the retries succeeds, the event is gone, because nobody else has a copy.",
+     "show": [
+      {
+       "type": "compare",
+       "sides": [
+        {
+         "title": "PayCo",
+         "text": "Retries for up to 3 days, then stops.",
+         "tone": "neutral"
+        },
+        {
+         "title": "Us",
+         "text": "We have no copy of the event, and we don't check for missing ones.",
+         "tone": "bad"
+        }
+       ]
+      }
+     ],
+     "whatif": [
+      {
+       "label": "How does the new design handle this?",
+       "to": "never"
+      }
+     ],
+     "hand": "evt_1002 · lost"
+    }
+   ],
+   "example": true
+  },
+  {
+   "id": "normal",
+   "name": "Normal payment",
+   "view": "design",
+   "intro": "One payment, from PayCo to the order, in the new design.",
+   "steps": [
+    {
+     "title": "PayCo sends payment.succeeded",
+     "focus": [
+      "provider",
+      "e1",
+      "receiver"
+     ],
+     "text": "The webhook now goes to a small receiver instead of the order service.",
+     "show": [
+      {
+       "type": "code",
+       "caption": "The event",
+       "example": true,
+       "text": "{ \"id\": \"evt_1001\",\n  \"type\": \"payment.succeeded\",\n  \"order\": \"4411\" }"
+      }
+     ],
+     "hand": "evt_1001 · arriving"
+    },
+    {
+     "title": "Check it really comes from PayCo",
+     "focus": [
+      "receiver"
+     ],
+     "text": "The receiver checks the signature before it uses anything in the event.",
+     "status": {
+      "gap": "Raised while drawing this, not in the discussion: whether PayCo puts a new timestamp on each retry. If it doesn't, the 5-minute check could reject real retries."
+     },
+     "details": [
+      "HMAC-SHA256 over the raw body, using the `PayCo-Signature` header",
+      "Rejects timestamps older than 5 minutes, so nobody can resend an old event"
+     ],
+     "hand": "evt_1001 · signature valid"
+    },
+    {
+     "title": "Store one copy",
+     "focus": [
+      "receiver",
+      "e2",
+      "inbox"
+     ],
+     "text": "The event goes into the inbox under its PayCo event ID.",
+     "show": [
+      {
+       "type": "table",
+       "caption": "Event inbox",
+       "example": true,
+       "cols": [
+        "event id",
+        "type",
+        "state"
+       ],
+       "rows": [
+        {
+         "cells": [
+          "evt_0998",
+          "payment.succeeded",
+          "done"
+         ],
+         "state": "muted"
+        },
+        {
+         "cells": [
+          "evt_1001",
+          "payment.succeeded",
+          "pending"
+         ],
+         "state": "new",
+         "tag": "new"
+        }
+       ]
+      }
+     ],
+     "whatif": [
+      {
+       "label": "PayCo sends it again?",
+       "to": "dup",
+       "step": 1
+      }
+     ],
+     "hand": "evt_1001 · in inbox · pending"
+    },
+    {
+     "title": "Reply right away",
+     "focus": [
+      "receiver",
+      "ack",
+      "provider"
+     ],
+     "text": "The receiver replies 200 as soon as the event is stored. PayCo has its reply before the slow work starts.",
+     "show": [
+      {
+       "type": "compare",
+       "caption": "When PayCo gets its reply",
+       "sides": [
+        {
+         "title": "Today",
+         "text": "After the order is marked paid and the shipment starts: 8–15s at peak. PayCo stops waiting at 10s.",
+         "tone": "bad"
+        },
+        {
+         "title": "New design",
+         "text": "Right after the event is stored. No slow work happens in the request.",
+         "tone": "good"
+        }
+       ]
+      }
+     ],
+     "hand": "evt_1001 · in inbox · pending · PayCo has its reply"
+    },
+    {
+     "title": "The processor takes the event",
+     "focus": [
+      "inbox",
+      "e4",
+      "processor"
+     ],
+     "text": "Separately, the processor takes pending events from the inbox.",
+     "show": [
+      {
+       "type": "table",
+       "caption": "Event inbox",
+       "example": true,
+       "cols": [
+        "event id",
+        "state"
+       ],
+       "rows": [
+        {
+         "cells": [
+          "evt_1001",
+          "processing"
+         ],
+         "state": "changed",
+         "tag": "taken"
+        }
+       ]
+      }
+     ],
+     "details": [
+      "Uses `FOR UPDATE SKIP LOCKED`, so two workers never take the same event"
+     ],
+     "hand": "evt_1001 · processing"
+    },
+    {
+     "title": "Apply the change to the order",
+     "focus": [
+      "processor",
+      "e5",
+      "order"
+     ],
+     "text": "The processor asks the order service to mark order 4411 paid. The event is then done.",
+     "show": [
+      {
+       "type": "state",
+       "caption": "After this step",
+       "example": true,
+       "items": [
+        {
+         "k": "Order 4411",
+         "from": "unpaid",
+         "to": "paid",
+         "tone": "good"
+        },
+        {
+         "k": "evt_1001",
+         "from": "processing",
+         "to": "done (example state)"
+        }
+       ]
+      }
+     ],
+     "status": {
+      "gap": "What starts the shipment after the order is marked paid. Today the webhook handler starts it. The discussion doesn't say what does in the new design."
+     },
+     "whatif": [
+      {
+       "label": "The order service is down?",
+       "to": "failing",
+       "step": 1
+      }
+     ],
+     "hand": "order 4411 · paid · evt_1001 done"
+    }
+   ],
+   "example": true
+  },
+  {
+   "id": "dup",
+   "name": "Same event twice",
+   "view": "design",
+   "intro": "PayCo sends an event we already have.",
+   "steps": [
+    {
+     "title": "PayCo sends evt_1001 again",
+     "focus": [
+      "provider",
+      "e1",
+      "receiver"
+     ],
+     "text": "For example, because our reply came too late.",
+     "hand": "evt_1001 · second delivery"
+    },
+    {
+     "title": "The inbox ignores the repeat",
+     "focus": [
+      "receiver",
+      "e2",
+      "inbox"
+     ],
+     "text": "The inbox already has a row with this event ID, so it stores nothing new.",
+     "show": [
+      {
+       "type": "table",
+       "caption": "Event inbox",
+       "example": true,
+       "cols": [
+        "event id",
+        "type",
+        "state"
+       ],
+       "rows": [
+        {
+         "cells": [
+          "evt_1001",
+          "payment.succeeded",
+          "done"
+         ]
+        },
+        {
+         "cells": [
+          "evt_1001",
+          "payment.succeeded",
+          "—"
+         ],
+         "state": "rejected",
+         "tag": "duplicate, ignored"
+        }
+       ]
+      }
+     ],
+     "status": {
+      "agreed": "Use PayCo's event ID to ignore repeated events."
+     },
+     "hand": "evt_1001 · still one row"
+    },
+    {
+     "title": "Still reply 200",
+     "focus": [
+      "receiver",
+      "ack",
+      "provider"
+     ],
+     "text": "The receiver replies 200 anyway, so PayCo stops retrying.",
+     "hand": "PayCo has its reply · nothing new to process"
+    },
+    {
+     "title": "No second shipment",
+     "focus": [
+      "processor",
+      "order"
+     ],
+     "text": "The inbox has only one copy, so the processor handles the event once. As a second protection, the order service should ignore a repeated 'mark paid'.",
+     "status": {
+      "proposed": "An order that is already paid must stay unchanged when it is marked paid again."
+     },
+     "show": [
+      {
+       "type": "state",
+       "caption": "Order 4411",
+       "example": true,
+       "items": [
+        {
+         "k": "Shipments",
+         "to": "1",
+         "tone": "good"
+        }
+       ]
+      }
+     ],
+     "hand": "order 4411 · shipped once"
+    }
+   ],
+   "example": true
+  },
+  {
+   "id": "failing",
+   "name": "Order service failing",
+   "view": "design",
+   "intro": "What happens when applying an event keeps failing.",
+   "steps": [
+    {
+     "title": "The processor takes a pending event",
+     "focus": [
+      "inbox",
+      "e4",
+      "processor"
+     ],
+     "hand": "evt_1001 · processing"
+    },
+    {
+     "title": "The call to the order service fails",
+     "focus": [
+      "processor",
+      "e5",
+      "order"
+     ],
+     "text": "The event stays in the inbox. The processor tries again later and waits longer each time.",
+     "show": [
+      {
+       "type": "switch",
+       "caption": "Try it",
+       "label": "The order service…",
+       "options": [
+        {
+         "label": "recovers soon",
+         "text": "A later attempt succeeds and the event is done. Nothing is lost.",
+         "show": [
+          {
+           "type": "table",
+           "caption": "Attempts",
+           "example": true,
+           "cols": [
+            "attempt",
+            "result"
+           ],
+           "rows": [
+            {
+             "cells": [
+              "1",
+              "failed"
+             ],
+             "state": "muted"
+            },
+            {
+             "cells": [
+              "2",
+              "failed"
+             ],
+             "state": "muted"
+            },
+            {
+             "cells": [
+              "3",
+              "ok"
+             ],
+             "state": "new",
+             "tag": "done"
+            }
+           ]
+          }
+         ]
+        },
+        {
+         "label": "keeps failing",
+         "text": "After 8 failed attempts the processor stops retrying this event.",
+         "show": [
+          {
+           "type": "table",
+           "caption": "Attempts",
+           "cols": [
+            "attempt",
+            "result"
+           ],
+           "rows": [
+            {
+             "cells": [
+              "1 … 7",
+              "failed"
+             ],
+             "state": "muted"
+            },
+            {
+             "cells": [
+              "8",
+              "failed"
+             ],
+             "state": "rejected",
+             "tag": "give up"
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "details": [
+      "Exponential backoff: the wait grows after each attempt",
+      "Up to 8 attempts"
+     ],
+     "hand": "evt_1001 · retrying"
+    },
+    {
+     "title": "A person has to look at the event",
+     "focus": [
+      "processor",
+      "e6",
+      "attention"
+     ],
+     "text": "The processor sets the event aside and alerts the engineer on call. The event is not retried forever, and it is not lost.",
+     "status": {
+      "gap": "Whether 'needs attention' is a separate place or just a status on the inbox row."
+     },
+     "hand": "evt_1001 · needs attention · alert sent"
+    }
+   ],
+   "example": true
+  },
+  {
+   "id": "never",
+   "name": "Webhook never arrives",
+   "view": "design",
+   "intro": "PayCo has a payment, but its event never reached us.",
+   "steps": [
+    {
+     "title": "An event never arrives",
+     "focus": [
+      "provider"
+     ],
+     "text": "For example, PayCo stopped sending us webhooks after too many failures. This happened once before.",
+     "hand": "evt_1003 · exists only at PayCo"
+    },
+    {
+     "title": "The reconciler asks PayCo for recent payments",
+     "focus": [
+      "reconciler",
+      "e7",
+      "provider"
+     ],
+     "text": "It lists recent payments from PayCo's API and compares them with the inbox.",
+     "show": [
+      {
+       "type": "table",
+       "caption": "PayCo payments, last 24h vs inbox",
+       "example": true,
+       "cols": [
+        "event id",
+        "in inbox?"
+       ],
+       "rows": [
+        {
+         "cells": [
+          "evt_1001",
+          "yes"
+         ],
+         "state": "muted"
+        },
+        {
+         "cells": [
+          "evt_1003",
+          "no"
+         ],
+         "state": "changed",
+         "tag": "missing"
+        }
+       ]
+      }
+     ],
+     "status": {
+      "open": "Whether it runs hourly or nightly."
+     },
+     "hand": "evt_1003 · found missing"
+    },
+    {
+     "title": "Add the missing event to the inbox",
+     "focus": [
+      "reconciler",
+      "e8",
+      "inbox"
+     ],
+     "text": "It inserts the event under its original ID, so events we already have are skipped.",
+     "show": [
+      {
+       "type": "table",
+       "caption": "Event inbox",
+       "example": true,
+       "cols": [
+        "event id",
+        "state"
+       ],
+       "rows": [
+        {
+         "cells": [
+          "evt_1001",
+          "done"
+         ],
+         "state": "muted"
+        },
+        {
+         "cells": [
+          "evt_1003",
+          "pending"
+         ],
+         "state": "new",
+         "tag": "added by reconciler"
+        }
+       ]
+      }
+     ],
+     "status": {
+      "gap": "Whether PayCo's payments API returns the original event ID. Without it, the inbox can't detect repeated events."
+     },
+     "hand": "evt_1003 · in inbox · pending"
+    },
+    {
+     "title": "The processor handles it as usual",
+     "focus": [
+      "inbox",
+      "e4",
+      "processor",
+      "e5",
+      "order"
+     ],
+     "text": "From here, the event is treated like any other.",
+     "whatif": [
+      {
+       "label": "Show the normal case step by step",
+       "to": "normal",
+       "step": 4
+      }
+     ],
+     "hand": "evt_1003 · processed normally"
+    }
+   ],
+   "example": true
+  },
+  {
+   "id": "refund",
+   "name": "Open: refund first",
+   "open": true,
+   "view": "design",
+   "intro": "The team has not answered this question yet.",
+   "steps": [
+    {
+     "title": "A refund arrives before its payment",
+     "focus": [
+      "processor"
+     ],
+     "text": "This walkthrough stops here because nobody has decided what should happen.",
+     "status": {
+      "open": "Nobody knows whether PayCo can send a refund before its payment event. One suggestion is that the processor waits with events that arrive too early. This is not decided."
+     },
+     "hand": "unknown"
+    }
+   ]
+  }
+ ]
+}

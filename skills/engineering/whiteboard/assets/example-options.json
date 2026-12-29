@@ -1,0 +1,366 @@
+{
+ "title": "Where should product search run?",
+ "illustrative": "Illustrative sample: the shop, the numbers and the discussion are invented",
+ "problem": "Search misses products when shoppers make a typo, and it slows down the shop database.",
+ "thesis": "Two options: search in a copy of the database we have, or add a separate search engine.",
+ "sources": {
+  "T1": {
+   "who": "Dev",
+   "text": "Shoppers complain that 'snekers' finds nothing. And search is our slowest query, it hurts checkout at peak."
+  },
+  "T2": {
+   "who": "Dev",
+   "text": "We have about 80,000 products. Two backend people, nobody has run a search engine before."
+  },
+  "T3": {
+   "who": "AI",
+   "text": "Two options: use the database's own text search with typo matching on a read replica, or copy the catalog into a separate search engine."
+  },
+  "T4": {
+   "who": "Dev",
+   "text": "Let's look at both before choosing. New products must be searchable within a few minutes."
+  }
+ },
+ "items": {
+  "shopper": {
+   "label": "Shopper",
+   "what": "Types a few words and expects matching products.",
+   "src": [
+    "T1"
+   ]
+  },
+  "api": {
+   "label": "Shop API",
+   "what": "Receives the search and returns products.",
+   "why": "The shop pages use it for every request."
+  },
+  "searchq": {
+   "label": "Search: where?",
+   "what": "Finds the products that match the shopper's words.",
+   "why": "Shoppers can't buy a product they can't find.",
+   "status": {
+    "open": "Which option to choose. The team wants to look at both first (T4)."
+   },
+   "src": [
+    "T3",
+    "T4"
+   ]
+  },
+  "db": {
+   "label": "Shop database",
+   "what": "Holds products and orders.",
+   "why": "Checkout uses it too, so slow searches slow down checkout.",
+   "src": [
+    "T1"
+   ]
+  },
+  "slow": {
+   "label": "Search slows checkout",
+   "what": "Search is the slowest query and runs on the same database as checkout.",
+   "src": [
+    "T1"
+   ]
+  },
+  "replica": {
+   "label": "Database copy",
+   "tag": "new",
+   "what": "A read-only copy of the shop database that answers searches with typo matching.",
+   "why": "Searches no longer slow down checkout.",
+   "status": {
+    "proposed": "Use the database's own text search on a read replica (T3).",
+    "gap": "Nobody has tested whether its typo matching is good enough. Raised while drawing."
+   },
+   "src": [
+    "T3"
+   ]
+  },
+  "engine": {
+   "label": "Search engine",
+   "tag": "new",
+   "what": "A separate service made for search. It has its own copy of the product catalog.",
+   "why": "It finds products despite typos, and searches no longer slow down checkout.",
+   "status": {
+    "proposed": "Copy the catalog into a separate search engine (T3)."
+   },
+   "src": [
+    "T3"
+   ]
+  },
+  "sync": {
+   "label": "Catalog sync",
+   "tag": "new",
+   "what": "Copies each product change to the search engine.",
+   "why": "Without it, shoppers would find old products and prices.",
+   "status": {
+    "proposed": "Needed by this option (T3).",
+    "gap": "What happens when a copy fails. Raised while drawing."
+   },
+   "src": [
+    "T3",
+    "T4"
+   ]
+  },
+  "s1": {
+   "label": "The shopper searches",
+   "what": "The shopper sends the search words."
+  },
+  "s2": {
+   "label": "The API asks for matches",
+   "what": "The API passes on the words and receives product IDs."
+  },
+  "s3": {
+   "label": "Search reads products",
+   "what": "Today, search reads the same tables as checkout."
+  },
+  "a1": {
+   "label": "The database copies itself",
+   "what": "The database sends every change to its copy.",
+   "why": "This is a built-in feature, so the team writes no copy code."
+  },
+  "b1": {
+   "label": "The sync reads changes",
+   "what": "The sync picks up new and changed products."
+  },
+  "b2": {
+   "label": "The sync updates the engine",
+   "what": "The search engine receives the changed products."
+  }
+ },
+ "views": [
+  {
+   "id": "choice",
+   "track": "The choice",
+   "name": "What we need to decide",
+   "intro": "We need to choose where search runs. The other parts on this map stay.",
+   "caption": "The problem, and how the two options compare.",
+   "nodes": [
+    {
+     "id": "shopper",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "api",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "searchq",
+     "col": 2,
+     "row": 0,
+     "kind": "zone"
+    },
+    {
+     "id": "db",
+     "col": 3,
+     "row": 0
+    },
+    {
+     "id": "slow",
+     "col": 3,
+     "row": 1,
+     "kind": "problem"
+    }
+   ],
+   "edges": [
+    {
+     "id": "s1",
+     "from": "shopper",
+     "to": "api",
+     "label": [
+      "searches"
+     ]
+    },
+    {
+     "id": "s2",
+     "from": "api",
+     "to": "searchq",
+     "label": [
+      "asks"
+     ]
+    },
+    {
+     "id": "s3",
+     "from": "searchq",
+     "to": "db",
+     "label": [
+      "reads"
+     ]
+    },
+    {
+     "id": "l1",
+     "from": "slow",
+     "to": "db",
+     "link": true
+    }
+   ],
+   "show": [
+    {
+     "type": "table",
+     "caption": "The options side by side",
+     "cols": [
+      "Question",
+      "A: Database copy",
+      "B: Search engine"
+     ],
+     "rows": [
+      {
+       "cells": [
+        "Does it handle typos?",
+        "Some of them, not tested",
+        "Yes"
+       ]
+      },
+      {
+       "cells": [
+        "Does checkout stay fast?",
+        "Yes",
+        "Yes"
+       ]
+      },
+      {
+       "cells": [
+        "What new parts do we run?",
+        "One, of a kind the team knows",
+        "Two, both new to the team"
+       ]
+      },
+      {
+       "cells": [
+        "When do new products appear?",
+        "Within seconds",
+        "Depends on the sync"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "optA",
+   "track": "Options",
+   "name": "A: Database copy",
+   "intro": "The team already knows this kind of database. The drawback is weaker typo matching.",
+   "caption": "One new part. The database keeps its copy up to date.",
+   "nodes": [
+    {
+     "id": "shopper",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "api",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "replica",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "db",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "id": "s1",
+     "from": "shopper",
+     "to": "api",
+     "label": [
+      "searches"
+     ]
+    },
+    {
+     "id": "s2",
+     "from": "api",
+     "to": "replica",
+     "label": [
+      "asks"
+     ]
+    },
+    {
+     "id": "a1",
+     "from": "db",
+     "to": "replica",
+     "label": [
+      "copies itself"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "optB",
+   "track": "Options",
+   "name": "B: Search engine",
+   "intro": "This option handles typos best. The drawback is that the team must run a new service and a sync.",
+   "caption": "Two new parts. The team writes and runs the sync.",
+   "nodes": [
+    {
+     "id": "shopper",
+     "col": 0,
+     "row": 0,
+     "kind": "external"
+    },
+    {
+     "id": "api",
+     "col": 1,
+     "row": 0
+    },
+    {
+     "id": "engine",
+     "col": 2,
+     "row": 0
+    },
+    {
+     "id": "sync",
+     "col": 2,
+     "row": 1
+    },
+    {
+     "id": "db",
+     "col": 3,
+     "row": 1
+    }
+   ],
+   "edges": [
+    {
+     "id": "s1",
+     "from": "shopper",
+     "to": "api",
+     "label": [
+      "searches"
+     ]
+    },
+    {
+     "id": "s2",
+     "from": "api",
+     "to": "engine",
+     "label": [
+      "asks"
+     ]
+    },
+    {
+     "id": "b1",
+     "from": "db",
+     "to": "sync",
+     "label": [
+      "changes"
+     ]
+    },
+    {
+     "id": "b2",
+     "from": "sync",
+     "to": "engine",
+     "label": [
+      "updates"
+     ]
+    }
+   ]
+  }
+ ]
+}
